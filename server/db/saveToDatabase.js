@@ -1,4 +1,4 @@
-import pool from "./database.js";
+import pool, { queryWithRetry } from "./database.js";
 
 export async function saveCourse(course) {
     const query = `
@@ -54,7 +54,7 @@ export async function saveCourse(course) {
     ];
 
     try {
-        const result = await pool.query(query, values);
+        const result = await queryWithRetry(query, values);
         return result.rows[0];
     } catch (error) {
         console.error(`Failed to upsert course_id ${course.courseId} for user_id ${course.userId}:`, error.message);
@@ -118,7 +118,7 @@ export async function saveAssignment(assignment) {
     ];
 
     try {
-        const result = await pool.query(query, values);
+        const result = await queryWithRetry(query, values);
         return result.rows[0];
     } catch (error) {
         console.error(`Failed to upsert assignment_id ${assignment.assignmentId} for user_id ${assignment.userId}:`, error.message);
@@ -158,7 +158,7 @@ export async function saveUser(user) {
     ];
 
     try {
-        const result = await pool.query(query, values);
+        const result = await queryWithRetry(query, values);
         return result.rows[0];
     } catch (error) {
         console.error(`Failed to save user with email ${user.email}:`, error.message);
@@ -177,7 +177,7 @@ export async function recordAuthFailure(userId, errorMessage) {
         WHERE id = $1;
     `;
     try {
-        await pool.query(query, [userId, errorMessage]);
+        await queryWithRetry(query, [userId, errorMessage]);
     } catch (error) {
         console.error(`Failed to record auth failure for user_id ${userId}:`, error.message);
     }
@@ -192,7 +192,7 @@ export async function resetAuthFailure(userId) {
         WHERE id = $1;
     `;
     try {
-        await pool.query(query, [userId]);
+        await queryWithRetry(query, [userId]);
     } catch (error) {
         console.error(`Failed to reset auth failure for user_id ${userId}:`, error.message);
     }
