@@ -106,6 +106,7 @@ export function parseCourses(courses, userId) {
     }
 
     const parsed = [];
+    const errors = [];
     courses.forEach((item, index) => {
         try {
             if (!item || typeof item !== "object" || Array.isArray(item) ||
@@ -127,9 +128,11 @@ export function parseCourses(courses, userId) {
                 archived: parseBoolean(item.is_archived)
             });
         } catch (error) {
+            errors.push({ index, reason: error.message });
             console.warn("[Parser] Skipping malformed course at index " + index + ": " + error.message);
         }
     });
+    Object.defineProperty(parsed, "stats", { value: { total: courses.length, parsed: parsed.length, skipped: errors.length, errors } });
     return parsed;
 }
 
@@ -140,8 +143,10 @@ export function parseUsers(users) {
     }
 
     const parsed = [];
+    const errors = [];
     users.forEach((item, index) => {
         if (!item || typeof item !== "object" || item.id === null || item.id === undefined) {
+            errors.push({ index, reason: "Invalid user record or missing id" });
             console.warn("[Parser] Skipping malformed user at index " + index);
             return;
         }
@@ -156,6 +161,7 @@ export function parseUsers(users) {
             updatedAt: item.updated_at ?? null
         });
     });
+    Object.defineProperty(parsed, "stats", { value: { total: users.length, parsed: parsed.length, skipped: errors.length, errors } });
     return parsed;
 }
 
