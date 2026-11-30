@@ -3,6 +3,7 @@ import { fetchAllUsers } from "../db/fetchFromDatabase.js";
 import { saveAssignment, saveCourse, recordAuthFailure, resetAuthFailure } from "../db/saveToDatabase.js";
 import { parseAssignments, parseCourses, parseUsers } from "../services/parser.js";
 import { config } from "dotenv";
+import { deriveSyncStatus } from "./status.js";
 config();
 
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -20,14 +21,7 @@ function createSummary() {
 
 function finalizeSummary(summary) {
     summary.finishedAt = new Date().toISOString();
-    const hasFailures = summary.users.failed > 0 || summary.courses.failed > 0 ||
-        summary.assignments.failedToSave > 0;
-    const hasPartial = summary.users.partial > 0 || summary.courses.partial > 0 ||
-        summary.assignments.skippedMalformed > 0;
-    if (hasFailures || hasPartial) {
-        summary.status = summary.users.succeeded + summary.users.partial > 0
-            ? "PARTIAL_SUCCESS" : "FAILED";
-    }
+    summary.status = deriveSyncStatus(summary);
     return summary;
 }
 
