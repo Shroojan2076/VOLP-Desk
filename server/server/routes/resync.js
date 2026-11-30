@@ -2,62 +2,69 @@ import express from "express";
 import { allUsersSync } from "../../sync/sync.js";
 
 const router = express.Router();
-
 let isSyncInProgress = false;
+let lastSync = null;
 
 function isVolpAvailable() {
-    const istTimeStr = new Date().toLocaleString("en-US", { timeZone: "Asia/Kolkata" });
+    const hour = Number(new Intl.DateTimeFormat("en-US", {
+        timeZone: "Asia/Kolkata", hour: "2-digit", hourCycle: "h23"
+    }).format(new Date()));
+    return hour >= 7;
+}
 
-    const istDate = new Date(istTimeStr);
-    const hour = istDate.getHours();
-
-    return hour < 24 && hour >= 7;
+function authorized(req) {
+    const expected = process.env.CRON_SECRET;
+    const supplied = req.headers["x-cron-secret"] || req.query.secret;
+    return Boolean(expected && supplied && supplied === expected);
 }
 
 router.get("/", (req, res) => {
-    const clientSecret = req.headers["x-cron-secret"] || req.query.secret;
-    const expectedSecret = process.env.CRON_SECRET;
-
-    if (!expectedSecret || !clientSecret || clientSecret !== expectedSecret) {
-        return res.status(401).json({ error: "Unauthorized cron trigger." });
-    }
+    if (!authorized(req)) return res.status(401).json({ success: false, error: "Unauthorized cron trigger." });
 
     if (!isVolpAvailable()) {
-        console.log("[VOLP Maintenance] Skipping sync: VOLP portal is offline between 12:00 AM and 07:00 AM IST.");
         return res.status(200).json({
-            success: true,
-            status: "maintenance_window",
-            message: "VOLP portal is offline for daily maintenance between 12:00 AM and 07:00 AM IST. Sync skipped safely."
+            success: true, status: "maintenance_window",
+            message: "VOLP maintenance window (12:00 AM–07:00 AM IST); synchronization skipped."
         });
     }
 
     if (isSyncInProgress) {
-        console.log("[VOLP Sync] Sync requested while a previous sync is still running. Skipping duplicate trigger.");
         return res.status(200).json({
-            success: true,
-            status: "already_running",
-            message: "A sync process is already actively running."
+            success: true, status: "already_running",
+            message: "A synchronization run is already in progress."
         });
     }
 
+    // Set the guard synchronously before returning, preventing two requests
+    // from racing before the deferred task begins.
+    isSyncInProgress = true;
+    const startedAt = new Date().toISOString();
     res.status(202).json({
-        success: true,
-        status: "sync_started",
-        message: "VOLP background sync initiated successfully."
+        success: true, status: "sync_started", startedAt,
+        message: "Synchronization accepted. Check server logs for the final run summary."
     });
 
-    setImmediate(() => {
-        isSyncInProgress = true;
-        allUsersSync()
-        .then(() => {
-            console.log("[VOLP Sync] Background sync completed successfully.");
-        })
-        .catch((error) => {
-            console.error("[VOLP Sync] Background sync failed:", error);
-        })
-        .finally(() => {
+    setImmediate(async () => {
+        try {
+            lastSync = await allUsersSync();
+            console.log("[VOLP Sync] Run finished:", JSON.stringify(lastSync));
+        } catch (error) {
+            lastSync = {
+                status: "FAILED", startedAt, finishedAt: new Date().toISOString(),
+                errors: [{ message: error.message }]
+            };
+            console.error("[VOLP Sync] Run failed:", error);
+        } finally {
             isSyncInProgress = false;
-        });
+        }
+    });
+});
+
+router.get("/status", (req, res) => {
+    if (!authorized(req)) return res.status(401).json({ success: false, error: "Unauthorized cron trigger." });
+    return res.status(200).json({
+        running: isSyncInProgress,
+        lastRun: lastSync
     });
 });
 
