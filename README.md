@@ -479,3 +479,37 @@ The frontend development server will launch at `http://localhost:5173`. Open thi
 ## 🛡️ License
 
 This project is licensed under the [ISC License](LICENSE).
+
+
+## Production reliability and Render deployment
+
+The backend now applies versioned PostgreSQL migrations automatically before it starts listening. The migration ledger is stored in `schema_migrations`; migrations are transactional and protected by a PostgreSQL advisory lock. Existing databases receive the missing `auth_failure_count` and `auth_error_message` columns through migration 2. You can also run them manually from `server/` with `npm run db:migrate`.
+
+### Render configuration
+
+The repository includes a `render.yaml` Blueprint for the Node web service. Set `DATABASE_URL`, `SMTP_USER`, `SMTP_PASS`, and `EMAIL_FROM` in Render when prompted. The Blueprint generates `JWT_SECRET` and `CRON_SECRET`; keep those values stable across deploys. Do not rotate `JWT_SECRET` casually because it invalidates existing sessions.
+
+The service health check is `GET /api/health`. It returns HTTP 200 only when PostgreSQL responds to a readiness query; a database outage returns HTTP 503. The server refuses to start if `DATABASE_URL`, `JWT_SECRET`, or `CRON_SECRET` is missing, or if either secret is too short.
+
+PostgreSQL pool settings can be tuned with `PG_POOL_MAX`, `PG_POOL_MIN`, `PG_IDLE_TIMEOUT_MS`, `PG_CONNECTION_TIMEOUT_MS`, `PG_STATEMENT_TIMEOUT_MS`, and `PG_QUERY_TIMEOUT_MS`. Remote PostgreSQL TLS certificate verification is enabled by default; only set `PGSSL_REJECT_UNAUTHORIZED=false` if your database provider explicitly requires it.
+
+### Scheduled triggers
+
+The existing architecture uses an external scheduler to call the protected endpoints; Render's web-service Blueprint does not create external cron-job.org tasks automatically.
+
+- **Coursework synchronization:** `GET /api/resync`, every four hours (cron: `0 */4 * * *`), with `x-cron-secret: <CRON_SECRET>`.
+- **Synchronization result:** `GET /api/resync/status`, protected by the same header. It returns whether a run is active and the most recently completed structured summary.
+- **Deadline email reminders:** `GET /api/notify/deadlines`, daily at 08:00 IST (cron: `30 2 * * *` UTC), with the same header.
+
+The resync endpoint prevents overlapping runs and skips VOLP's 00:00–07:00 IST maintenance period. A trigger response of `202` means the run was accepted, not that it completed successfully; use the status endpoint and server logs to inspect its final `SUCCESS`, `PARTIAL_SUCCESS`, or `FAILED` result.
+
+### Automated verification
+
+From `server/`, run:
+
+```bash
+npm ci
+npm test
+```
+
+The Node test suite covers observed VOLP timestamps, strict calendar validation, malformed-assignment isolation, boolean normalization, transient PostgreSQL retry behavior, migration idempotency, and synchronization outcome classification. GitHub Actions runs the same suite on pushes to `main` / `agent` and pull requests targeting `main`.
