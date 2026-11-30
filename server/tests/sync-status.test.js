@@ -37,3 +37,19 @@ test("reports PARTIAL_SUCCESS when one user fails but another succeeds", () => {
     summary.users.total = 2;
     assert.equal(deriveSyncStatus(summary), "PARTIAL_SUCCESS");
 });
+
+test("a failed user-list query remains FAILED after finalization", () => {
+    const summary = {
+        status: "FAILED",
+        users: { total: 0, succeeded: 0, partial: 0, failed: 0 },
+        courses: { total: 0, succeeded: 0, partial: 0, failed: 0 },
+        assignments: { skippedMalformed: 0, failedToSave: 0 }
+    };
+    assert.equal(deriveSyncStatus(summary), "FAILED");
+});
+
+test("malformed course records produce partial success when other courses sync", () => {
+    const summary = structuredClone(base);
+    summary.courses.skippedMalformed = 1;
+    assert.equal(deriveSyncStatus(summary), "PARTIAL_SUCCESS");
+});
