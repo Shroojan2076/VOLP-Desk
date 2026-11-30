@@ -12,8 +12,8 @@ const jitter = (min, max) => min + Math.floor(Math.random() * (max - min + 1));
 function createSummary() {
     return {
         status: "SUCCESS", startedAt: new Date().toISOString(), finishedAt: null,
-        users: { total: 0, succeeded: 0, partial: 0, failed: 0 },
-        courses: { total: 0, succeeded: 0, partial: 0, failed: 0 },
+        users: { total: 0, succeeded: 0, partial: 0, failed: 0, skippedMalformed: 0 },
+        courses: { total: 0, succeeded: 0, partial: 0, failed: 0, skippedMalformed: 0 },
         assignments: { fetched: 0, parsed: 0, skippedMalformed: 0, saved: 0, failedToSave: 0 },
         errors: []
     };
@@ -30,23 +30,27 @@ export async function allUsersSync() {
     console.log("[Sync] Starting synchronization.");
     let users;
     try {
-        users = parseUsers(await fetchAllUsers());
+        const rawUsers = await fetchAllUsers();
+        users = parseUsers(rawUsers);
+        summary.users.total = rawUsers.length;
+        summary.users.skippedMalformed = users.stats?.skipped ?? 0;
     } catch (error) {
         summary.errors.push({ scope: "database.fetch_users", message: error.message });
         summary.status = "FAILED";
         return finalizeSummary(summary);
     }
 
-    summary.users.total = users.length;
     for (const [index, user] of users.entries()) {
         try {
             const result = await singleUserSync(user);
             if (result.status === "SUCCESS") summary.users.succeeded++;
+            else if (result.status === "FAILED") summary.users.failed++;
             else summary.users.partial++;
             summary.courses.total += result.courses.total;
             summary.courses.succeeded += result.courses.succeeded;
             summary.courses.partial += result.courses.partial;
             summary.courses.failed += result.courses.failed;
+            summary.courses.skippedMalformed += result.courses.skippedMalformed || 0;
             for (const key of Object.keys(summary.assignments)) {
                 summary.assignments[key] += result.assignments[key] || 0;
             }
@@ -67,7 +71,7 @@ export async function allUsersSync() {
 export async function singleUserSync(user, existingAuth = null) {
     const result = {
         status: "SUCCESS",
-        courses: { total: 0, succeeded: 0, partial: 0, failed: 0 },
+        courses: { total: 0, succeeded: 0, partial: 0, failed: 0, skippedMalformed: 0 },
         assignments: { fetched: 0, parsed: 0, skippedMalformed: 0, saved: 0, failedToSave: 0 },
         errors: []
     };
@@ -89,9 +93,12 @@ export async function singleUserSync(user, existingAuth = null) {
     result.courses = courseResult.courses;
     result.assignments = courseResult.assignments;
     result.errors = courseResult.errors;
-    if (result.courses.failed || result.courses.partial ||
-        result.assignments.skippedMalformed || result.assignments.failedToSave ||
-        result.errors.length) result.status = "PARTIAL_SUCCESS";
+    const courseIssues = result.courses.failed || result.courses.partial || result.courses.skippedMalformed ||
+        result.assignments.skippedMalformed || result.assignments.failedToSave || result.errors.length;
+    if (courseIssues) {
+        result.status = result.courses.succeeded + result.courses.partial > 0
+            ? "PARTIAL_SUCCESS" : "FAILED";
+    }
     return result;
 }
 
@@ -112,7 +119,8 @@ export async function courseSync(auth, userId) {
     }
 
     const courses = parseCourses(rawCourses, userId);
-    result.courses.total = courses.length;
+    result.courses.total = rawCourses.length;
+    result.courses.skippedMalformed = courses.stats?.skipped ?? 0;
     for (const [index, course] of courses.entries()) {
         try {
             await saveCourse(course);
