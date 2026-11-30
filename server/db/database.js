@@ -12,7 +12,7 @@ const isLocal = ["localhost", "127.0.0.1", "::1"].includes(databaseUrl.hostname)
 const sslMode = process.env.PGSSLMODE || databaseUrl.searchParams.get("sslmode");
 const ssl = isLocal || sslMode === "disable"
     ? false
-    : { rejectUnauthorized: process.env.PGSSL_REJECT_UNAUTHORIZED === "true" };
+    : { rejectUnauthorized: process.env.PGSSL_REJECT_UNAUTHORIZED !== "false" };
 
 const pool = new Pool({
     connectionString: process.env.DATABASE_URL,
