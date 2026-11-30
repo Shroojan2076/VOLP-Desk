@@ -196,5 +196,6 @@ export async function resetAuthFailure(userId) {
         await queryWithRetry(query, [userId]);
     } catch (error) {
         console.error(`Failed to reset auth failure for user_id ${userId}:`, error.message);
+        throw error;
     }
 }
