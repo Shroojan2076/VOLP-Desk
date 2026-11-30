@@ -7,9 +7,10 @@
   "type": "module",
   "main": "server/server.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
+    "test": "node --test",
     "start": "node server/server.js",
-    "notify:deadlines": "node services/sendDeadlineEmails.js"
+    "notify:deadlines": "node services/sendDeadlineEmails.js",
+    "db:migrate": "node db/createDatabase.js"
   },
   "dependencies": {
     "axios": "^1.20.0",
@@ -21,5 +22,8 @@
     "jsonwebtoken": "^9.0.3",
     "nodemailer": "^10.2.1",
     "pg": "^8.23.1"
+  },
+  "engines": {
+    "node": ">=20"
   }
 }
