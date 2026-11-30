@@ -3,89 +3,177 @@ import { fetchAllUsers } from "../db/fetchFromDatabase.js";
 import { saveAssignment, saveCourse, recordAuthFailure, resetAuthFailure } from "../db/saveToDatabase.js";
 import { parseAssignments, parseCourses, parseUsers } from "../services/parser.js";
 import { config } from "dotenv";
-
 config();
 
-const delay = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+const jitter = (min, max) => min + Math.floor(Math.random() * (max - min + 1));
+
+function createSummary() {
+    return {
+        status: "SUCCESS", startedAt: new Date().toISOString(), finishedAt: null,
+        users: { total: 0, succeeded: 0, partial: 0, failed: 0 },
+        courses: { total: 0, succeeded: 0, partial: 0, failed: 0 },
+        assignments: { fetched: 0, parsed: 0, skippedMalformed: 0, saved: 0, failedToSave: 0 },
+        errors: []
+    };
+}
+
+function finalizeSummary(summary) {
+    summary.finishedAt = new Date().toISOString();
+    const hasFailures = summary.users.failed > 0 || summary.courses.failed > 0 ||
+        summary.assignments.failedToSave > 0;
+    const hasPartial = summary.users.partial > 0 || summary.courses.partial > 0 ||
+        summary.assignments.skippedMalformed > 0;
+    if (hasFailures || hasPartial) {
+        summary.status = summary.users.succeeded + summary.users.partial > 0
+            ? "PARTIAL_SUCCESS" : "FAILED";
+    }
+    return summary;
+}
 
 export async function allUsersSync() {
-    console.log("Starting synchronization...");
-
-    const rawUsers = await fetchAllUsers();
-    const users = parseUsers(rawUsers);
-
-    for (const user of users) {
-        try {
-            await singleUserSync(user);
-        } catch (err) {
-            console.error(`Sync failed for ${user.email}:`, err.message);
-        }
-        // Inter-user delay to prevent bursting upstream VOLP WAF
-        await delay(500 + Math.floor(Math.random() * 500));
+    const summary = createSummary();
+    console.log("[Sync] Starting synchronization.");
+    let users;
+    try {
+        users = parseUsers(await fetchAllUsers());
+    } catch (error) {
+        summary.errors.push({ scope: "database.fetch_users", message: error.message });
+        summary.status = "FAILED";
+        return finalizeSummary(summary);
     }
-    console.log("Synchronization complete.");
+
+    summary.users.total = users.length;
+    for (const [index, user] of users.entries()) {
+        try {
+            const result = await singleUserSync(user);
+            if (result.status === "SUCCESS") summary.users.succeeded++;
+            else summary.users.partial++;
+            summary.courses.total += result.courses.total;
+            summary.courses.succeeded += result.courses.succeeded;
+            summary.courses.partial += result.courses.partial;
+            summary.courses.failed += result.courses.failed;
+            for (const key of Object.keys(summary.assignments)) {
+                summary.assignments[key] += result.assignments[key] || 0;
+            }
+            summary.errors.push(...result.errors.map(error => ({ user: user.email, ...error })));
+        } catch (error) {
+            summary.users.failed++;
+            summary.errors.push({ scope: "user.sync", email: user.email, userId: user.id, message: error.message });
+            console.error("[Sync] User failed:", user.email, error.message);
+        }
+        if (index < users.length - 1) await delay(jitter(500, 1000));
+    }
+
+    finalizeSummary(summary);
+    console.log("[Sync] Finished:", JSON.stringify(summary));
+    return summary;
 }
 
 export async function singleUserSync(user, existingAuth = null) {
-    console.log(`Syncing User: ${user.firstName} ${user.lastName}`);
+    const result = {
+        status: "SUCCESS",
+        courses: { total: 0, succeeded: 0, partial: 0, failed: 0 },
+        assignments: { fetched: 0, parsed: 0, skippedMalformed: 0, saved: 0, failedToSave: 0 },
+        errors: []
+    };
 
-    const auth = existingAuth || await login(user.email, user.password);
+    let auth;
+    try {
+        auth = existingAuth || await login(user.email, user.password);
+    } catch (error) {
+        if (user.id) await recordAuthFailure(user.id, error.message);
+        throw new Error("VOLP authentication request failed: " + error.message, { cause: error });
+    }
     if (!auth || auth.status !== 200) {
-        if (user.id) {
-            await recordAuthFailure(user.id, `VOLP authentication failed with status ${auth?.status || 'network_error'}`);
-        }
-        throw new Error(`VOLP authentication failed for ${user.email}`);
+        if (user.id) await recordAuthFailure(user.id, "VOLP authentication failed: " + (auth?.status ?? "unknown"));
+        throw new Error("VOLP authentication failed for " + user.email);
     }
+    if (user.id) await resetAuthFailure(user.id);
 
-    if (user.id) {
-        await resetAuthFailure(user.id);
-    }
-
-    await courseSync(auth, user.id);
-    console.log(`${user.firstName} ${user.lastName} synchronization complete.`);
+    const courseResult = await courseSync(auth, user.id);
+    result.courses = courseResult.courses;
+    result.assignments = courseResult.assignments;
+    result.errors = courseResult.errors;
+    if (result.courses.failed || result.courses.partial ||
+        result.assignments.skippedMalformed || result.assignments.failedToSave ||
+        result.errors.length) result.status = "PARTIAL_SUCCESS";
+    return result;
 }
 
 export async function courseSync(auth, userId) {
-    let rawCourses = [];
+    const result = {
+        courses: { total: 0, succeeded: 0, partial: 0, failed: 0 },
+        assignments: { fetched: 0, parsed: 0, skippedMalformed: 0, saved: 0, failedToSave: 0 },
+        errors: []
+    };
+
+    let rawCourses;
     try {
         rawCourses = await getCourses(auth);
-    } catch (err) {
-        console.error(`Failed to fetch course list for user_id ${userId}:`, err.message);
-        return;
+    } catch (error) {
+        result.errors.push({ scope: "volp.fetch_courses", message: error.message, userId });
+        result.courses.failed++;
+        return result;
     }
 
     const courses = parseCourses(rawCourses, userId);
-
-    for (const course of courses) {
+    result.courses.total = courses.length;
+    for (const [index, course] of courses.entries()) {
         try {
-            console.log(`Syncing course: ${course.name}`);
             await saveCourse(course);
-
-            // Gentle delay between courses to prevent rate limiting
-            await delay(300 + Math.floor(Math.random() * 300));
-            await assignmentSync(course, auth, userId);
-        } catch (err) {
-            console.error(`Skipping course ${course.name} due to error:`, err.message);
+        } catch (error) {
+            result.courses.failed++;
+            result.errors.push({ scope: "database.save_course", message: error.message, userId, courseId: course.courseId });
+            continue;
         }
+
+        await delay(jitter(300, 600));
+        const assignmentResult = await assignmentSync(course, auth, userId);
+        for (const key of Object.keys(result.assignments)) {
+            result.assignments[key] += assignmentResult.assignments[key] || 0;
+        }
+        result.errors.push(...assignmentResult.errors);
+        if (assignmentResult.failed || assignmentResult.assignments.failedToSave ||
+            assignmentResult.assignments.skippedMalformed) result.courses.partial++;
+        else result.courses.succeeded++;
+
+        if (index < courses.length - 1) await delay(jitter(100, 250));
     }
+    return result;
 }
 
 export async function assignmentSync(course, auth, userId) {
-    let rawAssignments = [];
+    const result = {
+        failed: false,
+        assignments: { fetched: 0, parsed: 0, skippedMalformed: 0, saved: 0, failedToSave: 0 },
+        errors: []
+    };
+    let rawAssignments;
     try {
         rawAssignments = await getAssignments(course, auth);
-    } catch (err) {
-        console.error(`Failed to fetch assignments for course ${course.name}:`, err.message);
-        return;
+    } catch (error) {
+        result.failed = true;
+        result.errors.push({ scope: "volp.fetch_assignments", message: error.message, userId, courseId: course.courseId });
+        return result;
     }
 
+    result.assignments.fetched = rawAssignments.length;
     const assignments = parseAssignments(rawAssignments, course.courseId, userId);
+    result.assignments.parsed = assignments.length;
+    result.assignments.skippedMalformed = assignments.stats?.skipped ?? 0;
 
     for (const assignment of assignments) {
         try {
             await saveAssignment(assignment);
-        } catch (err) {
-            console.error(`Failed to save assignment ${assignment.assignmentId}:`, err.message);
+            result.assignments.saved++;
+        } catch (error) {
+            result.assignments.failedToSave++;
+            result.errors.push({
+                scope: "database.save_assignment", message: error.message,
+                userId, courseId: course.courseId, assignmentId: assignment.assignmentId
+            });
         }
     }
+    return result;
 }
