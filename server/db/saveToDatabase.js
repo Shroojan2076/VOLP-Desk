@@ -177,9 +177,10 @@ export async function recordAuthFailure(userId, errorMessage) {
         WHERE id = $1;
     `;
     try {
-        await queryWithRetry(query, [userId, errorMessage]);
+        await pool.query(query, [userId, errorMessage]);
     } catch (error) {
         console.error(`Failed to record auth failure for user_id ${userId}:`, error.message);
+        throw error;
     }
 }
 
