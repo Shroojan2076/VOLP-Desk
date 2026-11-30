@@ -1,4 +1,4 @@
-import pool from "./database.js";
+import pool, { queryWithRetry } from "./database.js";
 
 export async function fetchAllUsers() {
     const query = `
@@ -16,7 +16,7 @@ export async function fetchAllUsers() {
 
     try {
         console.log('Fetching active user portfolios from database...');
-        const result = await pool.query(query);
+        const result = await queryWithRetry(query);
         return result.rows;
     } catch (error) {
         console.error('Failed to retrieve users from database:', error.message);
@@ -41,7 +41,7 @@ export async function fetchUser(userEmail) {
 
     try {
         console.log(`Fetching user with email ${userEmail} from database...`);
-        const result = await pool.query(query, values);
+        const result = await queryWithRetry(query, values);
         return result.rows;
     } catch (error) {
         console.error(`Failed to retrieve user with email ${userEmail} from database:`, error.message);
@@ -61,7 +61,7 @@ export async function fetchCourses(userId) {
     `;
 
     try {
-        const result = await pool.query(query, [userId]);
+        const result = await queryWithRetry(query, [userId]);
 
         return result.rows.map(item => ({
             id: item.id,
@@ -106,7 +106,7 @@ export async function fetchAssignments(userId, courseId = null) {
     query += ` ORDER BY due_date ASC;`;
 
     try {
-        const result = await pool.query(query, values);
+        const result = await queryWithRetry(query, values);
 
         return result.rows.map(item => ({
             id: item.id,
@@ -158,7 +158,7 @@ export async function fetchUpcomingDeadlines(daysAhead = 3) {
     `;
 
     try {
-        const result = await pool.query(query, [daysAhead]);
+        const result = await queryWithRetry(query, [daysAhead]);
         return result.rows;
     } catch (err) {
         console.error(`Failed to fetch upcoming deadlines`, err.message);
